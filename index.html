@@ -47,6 +47,12 @@ main.entry-mode{padding:0 0 calc(57px + env(safe-area-inset-bottom));max-width:6
 .pills{display:flex;justify-content:space-around;padding:18px 12px 4px}
 .pill{border:0;border-radius:24px;padding:10px 30px;background:var(--line);color:var(--muted);font-weight:600;font-size:17px;min-height:44px}
 .pill.on{background:#46c252;color:#fff}
+.favs{display:flex;gap:8px;overflow-x:auto;padding:12px 12px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.favs::-webkit-scrollbar{display:none}
+.fav{flex:none;display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--card);border-radius:20px;padding:5px 12px 5px 5px;font-size:14px;white-space:nowrap;max-width:60vw;min-height:40px}
+.fav .badge{width:28px;height:28px;font-size:15px}
+.fav span{overflow:hidden;text-overflow:ellipsis}
+.fav.on{border-color:#46c252;background:#46c252;color:#fff}
 .disp{flex:1;display:flex;flex-direction:column;justify-content:center;padding:6px 20px 10px;min-height:120px}
 .disp .expr{text-align:right;color:var(--muted);font-size:18px;min-height:26px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .val{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -372,6 +378,16 @@ function openDetail() {
   openSheet(() => shead(`${KIND[forms.tab.kind]}の詳細`, '', '‹ 戻る') + detailHTML(forms.tab, 'tab'));
 }
 
+/* よく使う項目（上位10件、横スワイプ） */
+function favStrip(f) {
+  const favs = favPairs(f.kind, 10);
+  if (!favs.length) return '';
+  return `<div class="favs" data-kind="${f.kind}">${favs.map(({ c, s }) => {
+    const on = f.catId === c.id && (f.subId || '') === (s ? s.id : '');
+    return `<button class="fav ${on ? 'on' : ''}" data-act="entryFav" data-id="${esc(c.id)}" data-sub="${s ? esc(s.id) : ''}">${badge(c)}<span>${esc(s ? s.name : c.name)}</span></button>`;
+  }).join('')}</div>`;
+}
+
 /* ========== 各タブ ========== */
 function viewEntry() {
   let out = '';
@@ -381,7 +397,7 @@ function viewEntry() {
   if (db.records.length >= 10 && (days === null || days >= 30))
     out += `<div class="banner"><span class="grow">${days === null ? 'まだバックアップがありません。' : `前回のバックアップから${days}日経過しています。`}</span><button data-act="openBackup">バックアップ</button></div>`;
   const f = forms.tab;
-  return `<div class="entry">${out}<div class="pills">${['expense', 'income'].map(k => `<button class="pill ${f.kind === k ? 'on' : ''}" data-act="fKind" data-form="tab" data-v="${k}">${KIND[k]}</button>`).join('')}</div>${dispHTML('tab', f.kind)}${padHTML('tab')}</div>`;
+  return `<div class="entry">${out}<div class="pills">${['expense', 'income'].map(k => `<button class="pill ${f.kind === k ? 'on' : ''}" data-act="fKind" data-form="tab" data-v="${k}">${KIND[k]}</button>`).join('')}</div>${favStrip(f)}${dispHTML('tab', f.kind)}${padHTML('tab')}</div>`;
 }
 
 function viewHistory() {
@@ -497,7 +513,10 @@ function render() {
   $('#title').textContent = title;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === ui.tab));
   $('#main').className = ui.tab === 'entry' ? 'entry-mode' : '';
+  const fs = $('#main .favs'), favPos = fs ? [fs.dataset.kind, fs.scrollLeft] : null;
   $('#main').innerHTML = fn();
+  const nf = $('#main .favs');
+  if (nf && favPos && nf.dataset.kind === favPos[0]) nf.scrollLeft = favPos[1];
 }
 
 /* ========== シート（下から出る画面） ========== */
@@ -531,7 +550,7 @@ function ask(msg, { ok = 'OK', danger = false, input = null, sub = '' } = {}) {
 /* ========== カテゴリ選択シート ========== */
 let picker = null;
 /* 直近100件（手入力のみ）から、よく使うカテゴリ＋サブカテゴリの組み合わせを上位n件 */
-function favPairs(kind, n = 3) {
+function favPairs(kind, n = 10) {
   const recent = db.records.filter(r => r.kind === kind && !r.recId)
     .sort((a, b) => (b.date + String(b.created || 0).padStart(15, '0')).localeCompare(a.date + String(a.created || 0).padStart(15, '0')))
     .slice(0, 100);
@@ -549,9 +568,7 @@ function openCatPicker(kind, onPick) {
   openSheet(() => {
     if (!picker) return '';
     if (!picker.cat) {
-      const favs = favPairs(picker.kind);
-      const favHTML = favs.length ? `<div class="label">よく使う項目</div><div class="card">${favs.map(({ c, s }) => `<button class="row" data-act="pickFav" data-id="${esc(c.id)}" data-sub="${s ? esc(s.id) : ''}">${badge(c)}<div class="grow"><div>${esc(s ? s.name : c.name)}</div>${s ? `<div class="sub">${esc(c.name)}</div>` : ''}</div></button>`).join('')}</div><div class="label">すべてのカテゴリ</div>` : '';
-      return shead('カテゴリ選択') + favHTML + `<div class="card">${catsOf(picker.kind).map(c => `<button class="row" data-act="pickCat" data-id="${esc(c.id)}">${badge(c)}<div class="grow"><div>${esc(c.name)}</div><div class="sub">${esc(c.subs.map(s => s.name).join(', '))}</div></div><span class="chev">›</span></button>`).join('')}</div>`;
+      return shead('カテゴリ選択') +`<div class="card">${catsOf(picker.kind).map(c => `<button class="row" data-act="pickCat" data-id="${esc(c.id)}">${badge(c)}<div class="grow"><div>${esc(c.name)}</div><div class="sub">${esc(c.subs.map(s => s.name).join(', '))}</div></div><span class="chev">›</span></button>`).join('')}</div>`;
     }
     const c = getCat(picker.cat);
     return shead(esc(c.name), '', '‹ 戻る', 'pickBack') + `<div class="card">${c.subs.map(s => `<button class="row" data-act="pickSub" data-id="${esc(s.id)}"><div class="grow">${esc(s.name)}</div></button>`).join('')}<button class="row" data-act="pickSub" data-id=""><div class="grow muted">サブカテゴリなし</div></button></div>`;
@@ -787,6 +804,13 @@ const ACT = {
       else render();
     });
   },
+  entryFav: d => {
+    const f = forms.tab;
+    f.catId = d.id; f.subId = d.sub || null;
+    const v = calcValue('tab');
+    if (isFinite(v) && v > 0) { f.amount = String(v); calc.tab.expr = String(v); render(); openDetail(); }
+    else render();
+  },
   calcNext: () => {
     const f = forms.tab, v = calcValue('tab');
     if (!isFinite(v) || v <= 0) return toast('金額を入力してください');
@@ -803,7 +827,6 @@ const ACT = {
   fKind: d => { const f = forms[d.form]; if (f.kind === d.v) return; f.kind = d.v; if (getCat(f.catId)?.kind !== d.v) { f.catId = null; f.subId = null; } refresh(d.form); },
   fCat: d => { const f = forms[d.form]; openCatPicker(f.kind, (c, s) => { f.catId = c; f.subId = s; refresh(d.form); }); },
   pickCat: d => { const c = getCat(d.id); if (!c.subs.length) { const p = picker; closeSheet(); p.onPick(c.id, null); } else { picker.cat = c.id; renderSheets(); } },
-  pickFav: d => { const p = picker; picker = null; closeSheet(); p.onPick(d.id, d.sub || null); },
   pickBack: () => { picker.cat = null; renderSheets(); },
   pickSub: d => { const p = picker; picker = null; closeSheet(); p.onPick(p.cat, d.id || null); },
   fSave: d => {
