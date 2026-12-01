@@ -105,7 +105,9 @@ input.plain{border:0;background:none;outline:none;width:100%;padding:0;min-heigh
 .cal .e{font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;max-width:100%}
 .cal .i{font-size:9.5px;color:var(--inc);max-width:100%}
 .sun{color:var(--red)}.sat{color:var(--blue)}
-.donut{width:min(240px,70vw);display:block;margin:4px auto 10px}
+.donut{width:min(340px,92vw);display:block;margin:4px auto 10px}
+.dn{font-size:12px;font-weight:700}
+.cdot{width:12px;height:12px;border-radius:50%;flex:none}
 .dl{font-size:12px;fill:var(--muted)}.dv{font-size:18px;font-weight:700;fill:var(--text)}
 .bar{height:6px;border-radius:3px;background:var(--line);margin-top:5px;overflow:hidden}.bar>i{display:block;height:100%;border-radius:3px}
 .trend{width:100%;height:auto;display:block;padding:10px 6px 4px}
@@ -449,15 +451,36 @@ function byCategory(recs, kind) {
   }).sort((a, b) => b.amount - a.amount);
 }
 
+/* ドーナツ型円グラフ。割合が LABEL_MIN 以上の項目はグラフの外側に名前を表示 */
+const LABEL_MIN = 0.08;
 function donut(slices, total, label) {
-  const R = 70, C = 2 * Math.PI * R; let off = 0;
+  const R = 70, C = 2 * Math.PI * R; let off = 0, labels = '';
   const segs = slices.map(s => {
     const len = total ? s.amount / total * C : 0;
     const gap = slices.length > 1 ? Math.min(1.5, len / 3) : 0;
     const el = `<circle r="${R}" cx="100" cy="100" fill="none" stroke="${esc(s.color)}" stroke-width="34" stroke-dasharray="${Math.max(0, len - gap)} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 100 100)"/>`;
+    if (total && s.amount / total >= LABEL_MIN && slices.length > 1) {
+      const a = (off + len / 2) / C * 2 * Math.PI, sx = Math.sin(a), cy = Math.cos(a);
+      const x = 100 + 98 * sx, y = 100 - 98 * cy + 4 - cy * 4;
+      const anchor = sx > 0.2 ? 'start' : sx < -0.2 ? 'end' : 'middle';
+      const name = s.name.length > 6 ? s.name.slice(0, 6) + '…' : s.name;
+      labels += `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="${anchor}" class="dn" fill="${esc(s.color)}">${esc(name)}</text>`;
+    }
     off += len; return el;
   }).join('');
-  return `<svg class="donut" viewBox="0 0 200 200" role="img" aria-label="${label}の内訳">${segs}<text x="100" y="94" text-anchor="middle" class="dl">${label}</text><text x="100" y="118" text-anchor="middle" class="dv">${yen(total)}</text></svg>`;
+  return `<svg class="donut" viewBox="-75 -12 350 224" role="img" aria-label="${label}の内訳">${segs}${labels}<text x="100" y="94" text-anchor="middle" class="dl">${label}</text><text x="100" y="118" text-anchor="middle" class="dv">${yen(total)}</text></svg>`;
+}
+
+/* カテゴリの色を基準に、サブカテゴリ用の色を色相をずらして作る */
+function shades(hex, n) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || ''); if (!m) return Array(n).fill(hex || '#9E9E9E');
+  const v = parseInt(m[1], 16), r = (v >> 16 & 255) / 255, g = (v >> 8 & 255) / 255, b = (v & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0; const l = (mx + mn) / 2, s = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+  if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h *= 60;
+  const step = n > 1 ? Math.min(20, 90 / (n - 1)) : 0;
+  return [...Array(n)].map((_, i) => `hsl(${Math.round((h - i * step + 360) % 360)} ${Math.round(Math.max(s, .45) * 100)}% ${Math.round(Math.min(Math.max(l, .45), .6) * 100)}%)`);
 }
 
 function trend(ym) {
@@ -596,9 +619,11 @@ function openCatDetail(id) {
     const subs = new Map();
     for (const r of items) { const s = getSub(c, r.subId); const k = s ? s.name : '（サブカテゴリなし）'; subs.set(k, (subs.get(k) || 0) + r.amount); }
     const list = [...subs.entries()].sort((a, b) => b[1] - a[1]);
-    const color = c ? c.color : '#9E9E9E';
-    return shead(`${ymLabel(ym)} ${esc(c ? c.name : '未分類')}`) +
-      `<div class="card"><div class="row"><div class="grow"><b>合計</b></div><b class="amt">${yen(total)}</b></div>${list.map(([n, v]) => `<div class="row"><div class="grow"><div style="display:flex;justify-content:space-between;gap:8px"><span>${esc(n)}</span><span class="amt">${yen(v)}</span></div><div class="bar"><i style="width:${total ? (v / total * 100).toFixed(1) : 0}%;background:${esc(color)}"></i></div></div></div>`).join('')}</div>` +
+    const cols = shades(c ? c.color : '#9E9E9E', list.length);
+    const slices = list.map(([name, amount], i) => ({ name, amount, color: cols[i] }));
+    return shead(`${ymLabel(ym)} ${esc(c ? c.name : '未分類')}の内訳`) +
+      (total ? `<div class="card">${donut(slices, total, KIND[kind])}</div>` : '') +
+      `<div class="card"><div class="row"><div class="grow"><b>${esc(c ? c.name : '未分類')}全体</b></div><b class="amt">${yen(total)}</b></div>${slices.map(s => { const p = total ? s.amount / total * 100 : 0; return `<div class="row"><span class="cdot" style="background:${s.color}"></span><div class="grow"><div style="display:flex;justify-content:space-between;gap:8px"><span>${esc(s.name)}</span><span class="amt">${yen(s.amount)}</span></div><div class="bar"><i style="width:${p.toFixed(1)}%;background:${s.color}"></i></div></div><span class="sub" style="width:42px;text-align:right">${p.toFixed(1)}%</span></div>`; }).join('')}</div>` +
       `<div class="label">明細</div><div class="card">${items.map(r => recRow(r, true)).join('') || '<div class="empty">なし</div>'}</div>`;
   });
 }
