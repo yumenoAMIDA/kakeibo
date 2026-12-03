@@ -119,6 +119,9 @@ input.plain{border:0;background:none;outline:none;width:100%;padding:0;min-heigh
 .note{font-size:12px;color:var(--muted);padding:0 6px 14px;margin-top:-8px}
 .banner{background:light-dark(#fff4d6,#3a2f10);color:light-dark(#7a5600,#ffd98a);padding:10px 12px;border-radius:10px;font-size:13px;margin-bottom:12px;display:flex;gap:8px;align-items:center}
 .banner button{border:0;background:none;color:inherit;font-weight:700;text-decoration:underline;white-space:nowrap}
+.srow{transition:transform .15s}
+.srow.dragging{transition:none;position:relative;z-index:2;background:var(--card);box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.drag{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;color:var(--muted);font-size:24px;line-height:1;padding:8px 4px 8px 14px;cursor:grab}
 .mini{border:0;background:var(--bg);border-radius:8px;min-width:34px;min-height:34px;font-size:14px;white-space:nowrap}
 .mini.del{color:var(--red)}
 .grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;padding:12px}
@@ -632,8 +635,8 @@ function openCatDetail(id) {
 function openCats() {
   openSheet(() => shead('カテゴリの管理', `<button class="r" data-act="catNew">＋追加</button>`) +
     seg([['expense', '支出'], ['income', '収入']], ui.cmKind, 'cmKind') +
-    `<div class="card">${catsOf(ui.cmKind).map((c, i, a) => `<div class="row">${badge(c)}<button class="grow" style="border:0;background:none;text-align:left;padding:0;min-height:40px" data-act="catEdit" data-id="${esc(c.id)}"><div>${esc(c.name)}</div><div class="sub">サブカテゴリ ${c.subs.length}件 ・ タップで編集</div></button><button class="mini" data-act="catMove" data-id="${esc(c.id)}" data-v="-1" ${i === 0 ? 'disabled' : ''} aria-label="上へ">↑</button><button class="mini" data-act="catMove" data-id="${esc(c.id)}" data-v="1" ${i === a.length - 1 ? 'disabled' : ''} aria-label="下へ">↓</button></div>`).join('')}</div>
-    <div class="note">カテゴリを削除しても過去の記録は残り、「未分類」として表示されます。</div>`);
+    `<div class="card sortable" data-sort="cat">${catsOf(ui.cmKind).map(c => `<div class="row srow">${badge(c)}<button class="grow" style="border:0;background:none;text-align:left;padding:0;min-height:40px" data-act="catEdit" data-id="${esc(c.id)}"><div>${esc(c.name)}</div><div class="sub">サブカテゴリ ${c.subs.length}件 ・ タップで編集</div></button><span class="drag" aria-label="並べ替え">≡</span></div>`).join('')}</div>
+    <div class="note">右端の ≡ を押したまま上下にスライドすると並べ替えできます。<br>カテゴリを削除しても過去の記録は残り、「未分類」として表示されます。</div>`);
 }
 function openCatEdit(id) {
   const c = id ? getCat(id) : null;
@@ -648,8 +651,8 @@ function openCatEdit(id) {
       <div class="row"><span class="grow muted">絵文字を直接入力</span><input class="plain" style="width:80px;text-align:center" maxlength="4" value="${esc(f.icon)}" data-bind="icon" data-form="cat" data-rerender="1"></div></div>
       <div class="label">色</div>
       <div class="card"><div class="grid">${COLORS.map(c => `<button class="dot ${f.color === c ? 'on' : ''}" style="background:${c}" data-act="catColor" data-v="${c}" aria-label="色 ${c}"></button>`).join('')}</div></div>
-      <div class="label">サブカテゴリ（名前をタップで変更）</div>
-      <div class="card">${f.subs.map((s, i) => `<div class="row"><button class="grow" style="border:0;background:none;text-align:left;padding:0;min-height:36px" data-act="subRename" data-v="${i}">${esc(s.name)}</button><button class="mini" data-act="subMove" data-v="${i}" data-d="-1" ${i === 0 ? 'disabled' : ''}>↑</button><button class="mini" data-act="subMove" data-v="${i}" data-d="1" ${i === f.subs.length - 1 ? 'disabled' : ''}>↓</button><button class="mini del" data-act="subDel" data-v="${i}" aria-label="削除">✕</button></div>`).join('')}
+      <div class="label">サブカテゴリ（名前をタップで変更、≡ を押したまま上下で並べ替え）</div>
+      <div class="card sortable" data-sort="sub">${f.subs.map((s, i) => `<div class="row srow"><button class="grow" style="border:0;background:none;text-align:left;padding:0;min-height:36px" data-act="subRename" data-v="${i}">${esc(s.name)}</button><button class="mini del" data-act="subDel" data-v="${i}" aria-label="削除">✕</button><span class="drag" aria-label="並べ替え">≡</span></div>`).join('')}
       <div class="row"><input class="plain" id="newSub" placeholder="サブカテゴリを追加" value="${esc(f.newSub)}" data-bind="newSub" data-form="cat"><button class="mini" style="color:var(--accent);font-weight:700;padding:0 12px" data-act="subAdd">追加</button></div></div>
       ${f.id ? `<button class="danger" data-act="catDelete">このカテゴリを削除</button>` : ''}`;
   });
@@ -883,17 +886,9 @@ const ACT = {
   cmKind: d => { ui.cmKind = d.v; renderSheets(); },
   catNew: () => openCatEdit(null),
   catEdit: d => openCatEdit(d.id),
-  catMove: d => {
-    const list = catsOf(ui.cmKind), i = list.findIndex(c => c.id === d.id), j = i + Number(d.v);
-    if (j < 0 || j >= list.length) return;
-    [list[i], list[j]] = [list[j], list[i]];
-    const base = ui.cmKind === 'expense' ? 0 : 1000;
-    list.forEach((c, k) => c.order = base + k); save(); renderSheets();
-  },
   catIcon: d => { forms.cat.icon = d.v; renderSheets(); },
   catColor: d => { forms.cat.color = d.v; renderSheets(); },
   subAdd: () => { const f = forms.cat, n = (f.newSub || '').trim(); if (!n) return; f.subs.push({ id: uid(), name: n }); f.newSub = ''; renderSheets(); setTimeout(() => { const e = document.getElementById('newSub'); e && e.focus(); }, 30); },
-  subMove: d => { const s = forms.cat.subs, i = Number(d.v), j = i + Number(d.d); if (j < 0 || j >= s.length) return; [s[i], s[j]] = [s[j], s[i]]; renderSheets(); },
   subDel: d => { forms.cat.subs.splice(Number(d.v), 1); renderSheets(); },
   subRename: async d => { const s = forms.cat.subs[Number(d.v)]; const n = await ask('名前を変更', { input: s.name, ok: '保存' }); if (n && n.trim()) { s.name = n.trim(); renderSheets(); } },
   catSave: () => {
@@ -1007,6 +1002,62 @@ document.addEventListener('pointerdown', e => {
 });
 ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => document.addEventListener(t, () => clearTimeout(bsTimer)));
 document.addEventListener('click', e => { if (bsLong && e.target.closest('[data-k="bs"]')) { bsLong = false; e.stopPropagation(); e.preventDefault(); } }, true);
+/* ドラッグで並べ替え（≡ を押したまま上下にスライド） */
+const SORT = {
+  cat: (from, to) => {
+    const list = catsOf(ui.cmKind), [m] = list.splice(from, 1); list.splice(to, 0, m);
+    const base = ui.cmKind === 'expense' ? 0 : 1000;
+    list.forEach((c, k) => c.order = base + k); save(); renderSheets();
+  },
+  sub: (from, to) => { const s = forms.cat.subs, [m] = s.splice(from, 1); s.splice(to, 0, m); renderSheets(); },
+};
+let drag = null;
+function dragUpdate() {
+  const d = drag, n = d.rows.length;
+  const dy = d.lastY + d.sc.scrollTop - d.y0;
+  const cdy = Math.max(d.tops[0] - d.tops[d.from], Math.min(d.tops[n - 1] + d.hs[n - 1] - d.h - d.tops[d.from], dy));
+  d.row.style.transform = `translateY(${cdy}px)`;
+  const center = d.tops[d.from] + cdy + d.h / 2;
+  let to = d.from;
+  d.rows.forEach((r, i) => {
+    const mid = d.tops[i] + d.hs[i] / 2;
+    if (i < d.from && center < mid) to = Math.min(to, i);
+    if (i > d.from && center > mid) to = Math.max(to, i);
+  });
+  d.to = to;
+  d.rows.forEach((r, i) => {
+    if (i === d.from) return;
+    const s = (d.from < i && i <= to) ? -d.h : (to <= i && i < d.from) ? d.h : 0;
+    r.style.transform = s ? `translateY(${s}px)` : '';
+  });
+}
+document.addEventListener('pointerdown', e => {
+  const h = e.target.closest('.drag'); if (!h || drag) return;
+  const box = h.closest('.sortable'), sc = h.closest('.sheet'); if (!box || !sc) return;
+  const rows = [...box.querySelectorAll(':scope > .srow')], row = h.closest('.srow'), from = rows.indexOf(row);
+  if (from < 0 || rows.length < 2) return;
+  e.preventDefault();
+  try { h.setPointerCapture(e.pointerId); } catch (_) {}
+  drag = { box, sc, rows, row, from, to: from, id: e.pointerId, lastY: e.clientY, y0: e.clientY + sc.scrollTop,
+    tops: rows.map(r => r.offsetTop), hs: rows.map(r => r.offsetHeight), h: row.offsetHeight };
+  row.classList.add('dragging');
+  drag.timer = setInterval(() => {   // 画面の上下端に近づいたら自動スクロール
+    if (!drag) return;
+    const rc = drag.sc.getBoundingClientRect();
+    const v = drag.lastY < rc.top + 70 ? -8 : drag.lastY > rc.bottom - 70 ? 8 : 0;
+    if (v) { drag.sc.scrollTop += v; dragUpdate(); }
+  }, 16);
+});
+document.addEventListener('pointermove', e => { if (!drag || e.pointerId !== drag.id) return; e.preventDefault(); drag.lastY = e.clientY; dragUpdate(); });
+const dragEnd = e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const d = drag; drag = null; clearInterval(d.timer);
+  d.rows.forEach(r => r.style.transform = ''); d.row.classList.remove('dragging');
+  if (d.to !== d.from) SORT[d.box.dataset.sort](d.from, d.to);
+};
+document.addEventListener('pointerup', dragEnd);
+document.addEventListener('pointercancel', dragEnd);
+
 /* 電卓画面では上下スクロールを無効化（よく使う項目の横スワイプとシート内は除く） */
 let tY = 0, tX = 0;
 document.addEventListener('touchstart', e => { tX = e.touches[0].clientX; tY = e.touches[0].clientY; }, { passive: true });
