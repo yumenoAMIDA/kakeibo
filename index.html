@@ -250,6 +250,71 @@ function save() {
 }
 function valid(d) { return d && Array.isArray(d.categories) && Array.isArray(d.records) && Array.isArray(d.recurring); }
 
+/* ========== Even G2 連携（Googleスプレッドシート＋GAS 経由で記録を取り込む） ========== */
+// URL・合言葉はこの端末だけに保存し、バックアップ（db）には含めない
+const G2KEY = 'kakeibo.g2';
+const g2 = (() => { try { return JSON.parse(localStorage.getItem(G2KEY)) || {}; } catch (e) { return {}; } })();
+function g2Store() { try { localStorage.setItem(G2KEY, JSON.stringify(g2)); } catch (e) {} }
+const G2_URL_RE = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+const g2Ready = () => G2_URL_RE.test(g2.url || '') && (g2.token || '').length >= 20;
+async function g2Call(action, extra = {}) {
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    // text/plain で送ると CORS の事前確認が起きず、GAS でも受け取れる
+    const res = await fetch(g2.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ token: g2.token, action, ...extra }), signal: ctrl.signal });
+    let d; try { d = await res.json(); } catch (e) { throw new Error('応答を読めませんでした'); }
+    if (!d.ok) throw new Error(d.error === 'unauthorized' ? '合言葉が違います' : (d.error || 'エラー'));
+    return d;
+  } catch (e) {
+    throw e.name === 'AbortError' ? new Error('時間切れ') : e;
+  } finally { clearTimeout(timer); }
+}
+let g2Busy = false, g2LastAuto = 0;
+async function g2Import(manual = false) {
+  if (!g2Ready()) { if (manual) toast('URLと合言葉を設定してください'); return; }
+  if (g2Busy || !storageOK) return;
+  if (!manual && Date.now() - g2LastAuto < 60000) return; // 自動取り込みは1分に1回まで
+  g2Busy = true; g2LastAuto = Date.now();
+  if (manual) renderSheets();
+  try {
+    const { records = [] } = await g2Call('list');
+    const have = new Set(db.records.filter(r => r.g2Id).map(r => r.g2Id));
+    const ids = [];
+    let added = 0, unmatched = 0;
+    for (const x of records) {
+      const amount = Math.round(Number(x.amount));
+      if (typeof x.id !== 'string' || !(amount > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(x.date)) continue;
+      ids.push(x.id);
+      if (have.has(x.id)) continue; // 取り込み済み（印付けだけ失敗していた分）
+      const kind = x.kind === 'income' ? 'income' : 'expense';
+      const cats = catsOf(kind);
+      let c = cats.find(k => k.name === x.cat) || null;
+      const s = c ? c.subs.find(k => k.name === x.sub) || null : null;
+      let memo = String(x.memo || '').trim();
+      if (!c) {
+        // カテゴリ名が見つからないときは「その他」へ。元の名前はメモに残す
+        c = cats.find(k => k.name === 'その他') || null;
+        memo = `[G2: ${x.cat}${x.sub ? ' / ' + x.sub : ''}] ${memo}`.trim(); unmatched++;
+      } else if (x.sub && !s) {
+        memo = `[G2: ${x.sub}] ${memo}`.trim(); unmatched++;
+      }
+      db.records.push({ id: uid(), date: x.date, amount, kind, catId: c ? c.id : null, subId: s ? s.id : null, memo, created: Date.now(), g2Id: x.id });
+      have.add(x.id); added++;
+    }
+    if (added) save();
+    if (ids.length) await g2Call('markImported', { ids });
+    g2.last = new Date().toISOString(); g2.error = ''; g2Store();
+    if (added) { render(); toast(`G2から${added}件取り込みました` + (unmatched ? `（カテゴリ不明 ${unmatched}件）` : '')); }
+    else if (manual) toast('新しい記録はありません');
+  } catch (e) {
+    g2.error = String(e.message || e); g2Store();
+    if (manual) toast('取り込めませんでした：' + g2.error);
+  } finally {
+    g2Busy = false;
+    if (manual) renderSheets();
+  }
+}
+
 const getCat = id => db.categories.find(c => c.id === id);
 const getSub = (c, id) => c && id ? c.subs.find(s => s.id === id) : null;
 const catsOf = kind => db.categories.filter(c => c.kind === kind).sort((a, b) => a.order - b.order);
@@ -297,13 +362,13 @@ function recRow(r, showDate) {
   const c = getCat(r.catId), s = getSub(c, r.subId);
   const title = s ? s.name : (c ? c.name : '未分類');
   const subline = [showDate ? dayLabel(r.date) : null, s && c ? c.name : null, r.memo || null].filter(Boolean).join(' ・ ');
-  return `<button class="row" data-act="editRec" data-id="${esc(r.id)}">${badge(c)}<div class="grow"><div>${esc(title)}${r.recId ? '<span class="tag">定期</span>' : ''}</div>${subline ? `<div class="sub">${esc(subline)}</div>` : ''}</div><div class="amt ${r.kind === 'income' ? 'inc' : ''}">${r.kind === 'income' ? '+' : ''}${yen(r.amount)}</div></button>`;
+  return `<button class="row" data-act="editRec" data-id="${esc(r.id)}">${badge(c)}<div class="grow"><div>${esc(title)}${r.recId ? '<span class="tag">定期</span>' : ''}${r.g2Id ? '<span class="tag">G2</span>' : ''}</div>${subline ? `<div class="sub">${esc(subline)}</div>` : ''}</div><div class="amt ${r.kind === 'income' ? 'inc' : ''}">${r.kind === 'income' ? '+' : ''}${yen(r.amount)}</div></button>`;
 }
 /* 履歴「一覧」用：金額 → サブカテゴリ → メモ の順で1行に */
 function listRow(r) {
   const c = getCat(r.catId), s = getSub(c, r.subId);
   const name = s ? s.name : (c ? c.name : '未分類');
-  return `<button class="row lrow" data-act="editRec" data-id="${esc(r.id)}">${badge(c)}<span class="amt ${r.kind === 'income' ? 'inc' : ''}">${r.kind === 'income' ? '+' : ''}${yen(r.amount)}</span><span class="lsub">${esc(name)}${r.recId ? '<span class="tag">定期</span>' : ''}</span><span class="lmemo">${esc(r.memo || '')}</span></button>`;
+  return `<button class="row lrow" data-act="editRec" data-id="${esc(r.id)}">${badge(c)}<span class="amt ${r.kind === 'income' ? 'inc' : ''}">${r.kind === 'income' ? '+' : ''}${yen(r.amount)}</span><span class="lsub">${esc(name)}${r.recId ? '<span class="tag">定期</span>' : ''}${r.g2Id ? '<span class="tag">G2</span>' : ''}</span><span class="lmemo">${esc(r.memo || '')}</span></button>`;
 }
 function shead(title, right = '', left = '閉じる', leftAct = 'closeSheet') {
   return `<div class="shead"><button data-act="${leftAct}">${left}</button><div class="t">${title}</div>${right || '<span class="sp"></span>'}</div>`;
@@ -527,6 +592,7 @@ function viewSettings() {
   </div>
   <div class="card">
     <button class="row" data-act="openExport"><span class="badge" style="background:#2E9E6B">📊</span><div class="grow">CSVで書き出す<div class="sub">明細・カテゴリ別集計・月別集計</div></div><span class="chev">›</span></button>
+    <button class="row" data-act="openG2"><span class="badge" style="background:#26A69A">👓</span><div class="grow">Even G2 連携<div class="sub">${g2Ready() ? (g2.error ? '前回エラー：' + esc(g2.error) : g2.last ? '前回の取り込み：' + esc(new Date(g2.last).toLocaleString('ja-JP')) : '設定済み') : '未設定'}</div></div><span class="chev">›</span></button>
     <button class="row" data-act="openBackup"><span class="badge" style="background:#E2952B">💾</span><div class="grow">バックアップと復元<div class="sub">${last ? '前回：' + esc(new Date(last).toLocaleDateString('ja-JP')) : 'まだバックアップしていません'}</div></div><span class="chev">›</span></button>
   </div>
   <div class="note">記録 ${db.records.length}件 ・ カテゴリ ${db.categories.length}件 ・ 定期支払い ${db.recurring.length}件<br>データはこのiPhoneのブラウザ内に保存されています。定期的にバックアップしてください。</div>
@@ -769,6 +835,30 @@ function openExport() {
 }
 
 /* ========== バックアップ ========== */
+function openG2() {
+  forms.g2 = { url: g2.url || '', token: g2.token || '' };
+  openSheet(() => {
+    const f = forms.g2;
+    return shead('Even G2 連携') +
+      `<div class="note">スマートグラス（Even G2）で入力した記録を、Googleスプレッドシート経由で取り込みます。アプリを開いたときに自動で取り込みます。</div>
+      <div class="label">接続先</div>
+      <div class="card">
+        <div class="row"><input class="plain" placeholder="GASのURL（…/exec）" value="${esc(f.url)}" data-bind="url" data-form="g2" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+        <div class="row"><input class="plain" type="password" placeholder="合言葉" value="${esc(f.token)}" data-bind="token" data-form="g2" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      </div>
+      <button class="primary" data-act="g2SaveCfg">保存して取り込む</button>
+      <div class="note">URLと合言葉はこの端末の中にだけ保存され、バックアップには含まれません。</div>
+      <div class="label">取り込み</div>
+      <div class="card">
+        <div class="row"><div class="grow">前回の取り込み</div><span class="muted">${g2.last ? esc(new Date(g2.last).toLocaleString('ja-JP')) : 'なし'}</span></div>
+        ${g2.error ? `<div class="row"><div class="grow">前回のエラー</div><span class="muted">${esc(g2.error)}</span></div>` : ''}
+        <div class="row"><div class="grow">G2から取り込んだ記録</div><span class="muted">${db.records.filter(r => r.g2Id).length}件</span></div>
+      </div>
+      <button class="ghost" data-act="g2Now" ${g2Busy || !g2Ready() ? 'disabled' : ''}>${g2Busy ? '取り込み中…' : '今すぐ取り込む'}</button>
+      <div class="note">カテゴリ名が見つからない記録は「その他」に入り、メモに元のカテゴリ名が残ります。</div>
+      ${g2Ready() ? '<button class="danger" data-act="g2Clear">連携設定を削除</button>' : ''}`;
+  });
+}
 function openBackup() {
   openSheet(() => {
     const last = db.meta.lastBackup;
@@ -955,6 +1045,20 @@ const ACT = {
     if (res === 'failed') showFallback('expFallback', csv); else if (res !== 'cancel') toast(`${recs.length}件の記録からCSVを作成しました`);
   },
 
+  openG2: () => openG2(),
+  g2SaveCfg: () => {
+    const url = forms.g2.url.trim(), token = forms.g2.token.trim();
+    if (!G2_URL_RE.test(url)) return toast('URLの形が違います（…/exec で終わるもの）');
+    if (token.length < 20) return toast('合言葉が短すぎます');
+    g2.url = url; g2.token = token; g2.error = ''; g2Store(); render();
+    g2Import(true);
+  },
+  g2Now: () => g2Import(true),
+  g2Clear: async () => {
+    if (!(await ask('G2連携の設定を削除しますか？', { ok: '削除', danger: true, sub: '取り込み済みの記録は消えません。' }))) return;
+    delete g2.url; delete g2.token; delete g2.last; delete g2.error; g2Store();
+    forms.g2 = { url: '', token: '' }; renderSheets(); render(); toast('削除しました');
+  },
   openBackup: () => openBackup(),
   bkSave: async () => {
     const t = new Date(), name = `家計簿バックアップ_${t.getFullYear()}${pad(t.getMonth() + 1)}${pad(t.getDate())}.json`;
@@ -1085,12 +1189,17 @@ $('#fileIn').addEventListener('change', e => {
   const file = e.target.files[0]; if (!file) return;
   const rd = new FileReader(); rd.onload = () => restoreFrom(String(rd.result)); rd.readAsText(file);
 });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && runRecurring()) render(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (runRecurring()) render();
+  g2Import();
+});
 
 /* ========== 起動 ========== */
 load();
 runRecurring();
 render();
+g2Import();
 }
 </script>
 </body>
